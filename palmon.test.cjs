@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict');const p=require('./palmon.js');
+assert.equal(p.numeric('1,234,567').value,1234567);
+assert.equal(p.numeric('22.7M').value,22700000);
+assert.equal(p.numeric('12.5 M').value,12500000);
+assert.equal(p.numeric('+30%').value,30);
+assert.equal(p.numeric('1,23'),null);
+const r=p.parse('Palmon Equipment\nEquipment Power: 22.7M\nTotal Attack 1,234,567\nDefense\n345,000\nHP 12.5 M\nDeploy Electric Palmon x7 to gain +30% Total Attack, Defense, and HP.\nLv330\nUnlabeled 555.4M',88);
+assert.equal(r.metrics.length,5);
+assert.equal(r.metrics[0].value,22700000);
+assert.equal(r.elementCounts[0].count,7);
+assert(r.unassignedNumericLines.some(x=>x.raw.includes('555.4M')));
+assert(r.metrics.every(x=>x.review));
+console.log('Palmon capture parser tests passed');
