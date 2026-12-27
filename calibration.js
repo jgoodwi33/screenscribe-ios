@@ -1,0 +1,38 @@
+/* Local video frame calibration. No OCR, no uploads. */
+(function(root){
+'use strict';
+const preset=[3,69,97,135,171,182,213,246,253];
+function parseTimes(s,duration){
+ const pieces=String(s).split(/[,;\s]+/).filter(Boolean);
+ if(!pieces.length)throw Error('Enter at least one timestamp.');
+ const nums=pieces.map(x=>{if(/^\d+:\d{1,2}(?:\.\d+)?$/.test(x)){const [m,t]=x.split(':').map(Number);return m*60+t;}if(!/^\d+(?:\.\d+)?$/.test(x))throw Error('Invalid timestamp: '+x);return Number(x);});
+ if(nums.some(x=>!Number.isFinite(x)||x<0||x>=duration))throw Error('Timestamp outside recording (duration '+duration.toFixed(1)+'s).');
+ return [...new Set(nums)].sort((a,b)=>a-b).slice(0,100);
+}
+function difference(a,b){if(!a||!b||a.length!==b.length)return 1;let blocks=0,changed=0;const w=64,h=112;for(let y=0;y<h;y+=8)for(let x=0;x<w;x+=8){let d=0;for(let j=y;j<y+8;j++)for(let i=x;i<x+8;i++){const p=(j*w+i)*4;d+=Math.abs(a[p]-b[p])+Math.abs(a[p+1]-b[p+1])+Math.abs(a[p+2]-b[p+2]);}blocks++;if(d/(8*8*3)>18)changed++;}return changed/blocks;}
+const api={parseTimes,difference,preset};if(typeof module!=='undefined'&&module.exports){module.exports=api;return;}
+const $=id=>document.getElementById(id);
+let video=null,videoURL=null,frames=[],busy=false,cancel=false,loadedFile=null;
+const tiny=document.createElement('canvas');tiny.width=64;tiny.height=112;const tx=tiny.getContext('2d',{willReadFrequently:true});
+const preview=document.createElement('canvas');
+const status=s=>$('calStatus').textContent=s;
+function awaitEvent(el,event,action){return new Promise((resolve,reject)=>{let timer;function cleanup(){clearTimeout(timer);el.removeEventListener(event,ok);el.removeEventListener('error',err);}function ok(){cleanup();resolve();}function err(){cleanup();reject(Error('Could not decode or seek recording. Try the original MP4.'));}el.addEventListener(event,ok,{once:true});el.addEventListener('error',err,{once:true});timer=setTimeout(err,20000);try{action();}catch(e){cleanup();reject(e);}});}
+async function load(){const f=$('calFile').files[0];if(!f)throw Error('Choose a recording first.');if(f===loadedFile&&video&&video.readyState>=2)return;
+ if(video){video.pause();video.removeAttribute('src');video.load();}if(videoURL)URL.revokeObjectURL(videoURL);
+ loadedFile=null;video=document.createElement('video');video.muted=true;video.playsInline=true;video.preload='auto';videoURL=URL.createObjectURL(f);
+ await awaitEvent(video,'loadeddata',()=>video.src=videoURL);if(!Number.isFinite(video.duration)||!video.videoWidth)throw Error('Video duration or dimensions unavailable.');loadedFile=f;
+}
+async function seek(t){if(Math.abs(video.currentTime-t)>.025||video.seeking)await awaitEvent(video,'seeked',()=>video.currentTime=t);}
+function pixels(){tx.drawImage(video,0,0,64,112);return new Uint8ClampedArray(tx.getImageData(0,0,64,112).data);}
+function snapshot(t){const w=video.videoWidth,h=video.videoHeight;preview.width=160;preview.height=Math.round(h*160/w);preview.getContext('2d').drawImage(video,0,0,preview.width,preview.height);frames.push({time:t,url:preview.toDataURL('image/jpeg',.8),selected:true});}
+function selected(){return frames.filter(f=>f.selected);}
+function pages(){const s=$('calPage'),old=Number(s.value)||0,items=selected();s.replaceChildren();for(let i=0;i<items.length;i+=2){const o=document.createElement('option');o.value=String(i);o.textContent=items.slice(i,i+2).map(f=>f.time.toFixed(1)+'s').join(' + ');s.append(o);}s.value=String(Math.min(old,Math.max(0,Math.floor((items.length-1)/2)*2)));$('calSingle').disabled=!items.length||busy;$('calSheet').disabled=!items.length||busy;}
+function render(){const g=$('calGrid');g.replaceChildren();for(const f of frames){const l=document.createElement('label');l.style.cssText='margin:0;padding:5px;border:1px solid #53677e;border-radius:8px;display:block';const im=document.createElement('img');im.src=f.url;im.alt='Frame '+f.time.toFixed(1)+' seconds';im.style.cssText='width:100%;display:block';const c=document.createElement('input');c.type='checkbox';c.checked=f.selected;c.onchange=()=>{f.selected=c.checked;pages();};l.append(im,c,document.createTextNode(' '+f.time.toFixed(1)+'s'));g.append(l);}$('calResults').hidden=!frames.length;pages();}
+function lock(v){busy=v;for(const id of ['calFile','calTimes','calExact','calAuto','calPreset','calAll','calNone'])$(id).disabled=v;$('calCancel').disabled=!v;pages();}
+async function extract(auto){if(busy)return;cancel=false;lock(true);frames=[];render();$('calProgress').value=0;try{await load();if(auto){let previous=null,last=null,savedAt=-Infinity;const duration=video.duration,step=Math.max(1,duration/360);for(let t=0;t<duration&&!cancel;t+=step){await seek(t);const now=pixels();const stable=previous&&difference(previous,now)<.22;const different=!last||difference(last,now)>.10;if((!last||stable&&different&&t-savedAt>=2)&&frames.length<100){snapshot(t);last=now;savedAt=t;}previous=now;$('calProgress').value=t/duration;status('Finding changed screens: '+frames.length+' candidates');}if(!frames.length&&!cancel){await seek(0);snapshot(0);}}else{const times=parseTimes($('calTimes').value,video.duration);for(let i=0;i<times.length&&!cancel;i++){await seek(times[i]);snapshot(times[i]);$('calProgress').value=(i+1)/times.length;}}$('calProgress').value=1;status((cancel?'Stopped. ':'Ready. ')+frames.length+' frames · '+video.videoWidth+' × '+video.videoHeight+' source pixels. Select pages to export.');}catch(e){status(e.message);}finally{lock(false);render();}}
+async function exportPage(single){if(busy)return;const start=Number($('calPage').value)||0,group=selected().slice(start,start+(single?1:2));if(!group.length)return;cancel=false;lock(true);try{await load();const w=video.videoWidth,h=video.videoHeight;const label=single?0:Math.max(32,Math.round(w*.04));const cols=group.length;
+ if(w*cols*(h+label)>15000000||w*cols>8192||h+label>8192)throw Error('Sheet too large for mobile canvas. Download individual frames instead.');
+ const c=document.createElement('canvas');c.width=w*cols;c.height=h+label;const x=c.getContext('2d');x.fillStyle='#101827';x.fillRect(0,0,c.width,c.height);for(let i=0;i<group.length;i++){if(cancel)throw Error('Export canceled.');await seek(group[i].time);x.drawImage(video,i*w,label,w,h);if(label){x.font=Math.round(label*.58)+'px system-ui';x.fillStyle='#fff';x.fillText(group[i].time.toFixed(1)+'s',i*w+12,Math.round(label*.72),w-24);}}
+ const blob=await new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(Error('Image export failed.')),'image/png'));const name='screenscribe-'+group.map(f=>f.time.toFixed(1)+'s').join('-')+'.png';const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);status('Exported '+name+' · '+(blob.size/1024/1024).toFixed(1)+' MB');}catch(e){status(e.message);}finally{lock(false);}}
+$('calPreset').onclick=()=>{$('calTimes').value=preset.join(', ');status('Timestamps correspond to the original 269-second Dec 26 Alex report.');};$('calExact').onclick=()=>extract(false);$('calAuto').onclick=()=>extract(true);$('calCancel').onclick=()=>{cancel=true;};$('calAll').onclick=()=>{frames.forEach(f=>f.selected=true);render();};$('calNone').onclick=()=>{frames.forEach(f=>f.selected=false);render();};$('calSingle').onclick=()=>exportPage(true);$('calSheet').onclick=()=>exportPage(false);$('calFile').onchange=()=>{frames=[];render();status('Choose exact timestamps or find changed screens.');};
+})(typeof globalThis!=='undefined'?globalThis:this);
